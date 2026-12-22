@@ -1,14 +1,14 @@
 # Matlogg
 
-En liten app för att logga **energi, protein och kroppsmått**. Hela appen ligger i en enda fil
-([index.html](index.html)) – ingen installation, inget byggsteg. All data sparas lokalt i
+En liten app för att logga **energi, protein och kroppsmått**. Appens egen kod ligger i
+[index.html](index.html). Inget byggsteg behövs. Dina uppgifter sparas lokalt i
 webbläsarens `localStorage` på din enhet, och kan valfritt synkas mellan enheter via ett
 moln-konto (fliken **Mål → Moln-synk**).
 
 ## Köra appen
 
 Öppna `index.html` i webbläsaren (dubbelklick), eller besök den hostade versionen (GitHub Pages).
-Det fungerar offline – det enda som kräver internet är den valfria AI-uppskattningen.
+Loggning och skafferi fungerar offline. Molnsynk, AI och uppslag av nya streckkoder kräver internet.
 Från den hostade versionen kan appen **installeras på hemskärmen** (mobil och dator):
 Android/Chrome: meny → "Installera app" · iPhone/Safari: Dela → "Lägg till på hemskärmen".
 
@@ -56,11 +56,30 @@ Android/Chrome: meny → "Installera app" · iPhone/Safari: Dela → "Lägg till
 > **Kokt vs okokt:** baslivsmedel där man portionerar på rå/torr vara (ris, pasta, potatis, kyckling)
 > anges som **okokt/rå** – väg upp innan tillagning. Vissa finns även som "(kokt)" om du hellre väger efter.
 
+## Skanna en vara på mobilen
+
+1. Öppna **Skafferi → Skanna streckkod** i den installerade appen eller på dess https-adress.
+2. Tillåt kameran och håll förpackningens streckkod vågrätt i ramen. Du kan också skriva
+   siffrorna under strecken och trycka på **Hämta**. EAN-8, EAN-13 och UPC-A stöds.
+3. Kontrollera namn, kcal, protein och enhet mot förpackningen. Appen föreslår per 100 g
+   eller per 100 ml utifrån förpackningsinformationen. Rätta eller fyll i det som saknas.
+4. Tryck på **Lägg till i skafferiet**. Varan går nu att använda under **Idag → Skafferi**.
+   Du kan söka efter varan med namn eller streckkod. En redan sparad kod känns igen lokalt.
+
+Kamerabilden behandlas lokalt med [ZXing 0.23.0](https://github.com/zxing-js/library)
+([licens](zxing.LICENSE.txt)). Appen skickar streckkoden till
+[Open Food Facts](https://world.openfoodfacts.org/) för produktuppslag. Produktdata kommer
+från Open Food Facts och dess bidragsgivare under [ODbL](https://opendatacommons.org/licenses/odbl/1-0/).
+Uppgifter kan saknas eller vara fel. Ingen AI-nyckel behövs.
+
 ## Säkerhetskopiering
 
 Eftersom data ligger i `localStorage` (knutet till hur appen öppnas) bör du då och då
 **Exportera säkerhetskopia** längst ner i appen. Backup-filen (`matlogg-backup-ÅÅÅÅ-MM-DD.json`)
-kan importeras igen i vilken version som helst och slås ihop med befintliga data. På telefonen
+kan importeras och slås ihop med befintliga data. Appen kontrollerar filen och visar en
+sammanfattning innan du bekräftar. Måltider med samma id hoppas över. Befintliga mätningar,
+livsmedel och mål kan uppdateras. Synk för vidare även raderingar. Exportera därför en
+fristående kopia med jämna mellanrum även när synken fungerar. På telefonen
 öppnas dela-arket så att du kan spara filen i Filer/iCloud/Drive; på datorn laddas den ner.
 API-nyckeln ingår **inte** i exporten. Backup-filerna är `.gitignore`:ade eftersom de innehåller personlig data.
 
@@ -81,17 +100,18 @@ och en dragning, och bakgrundssynk som ritar om mitt i en fingertryckning.
 
 > **Den ersätter inte att prova på telefonen.** jsdom räknar ingen CSS, så inget om utseende
 > eller träffytor testas. Pekgesterna är simulerade – att *logiken* svarar rätt betyder inte
-> att iOS Safari skickar exakt de händelserna. Service workern och Supabase-synken är inte
-> med alls.
+> att iOS Safari skickar exakt de händelserna. Streckkodstestet använder en simulerad
+> videobild med riktig avkodning. Testerna för synk använder lokala testdata.
+> Testa också kamerabehörighet, fokus, offlinefunktion och synk på de enheter du använder.
 
 Kör testerna innan du bumpar `APP_VERSION` / `CACHE_VERSION`.
 
-## Framtid: köra appen på fler ställen
+## Installation och uppdateringar
 
-Idag körs appen lokalt från filen. För att kunna nå den från **flera enheter** (t.ex. mobilen) och
+För att kunna nå appen från **flera enheter** (t.ex. mobilen) och
 **installera den som app** (egen ikon på hemskärmen, eget fönster) behöver den serveras över **https**:
 
-- **Lokalt test:** kör en enkel server i mappen, t.ex. `npx serve` eller `python -m http.server`,
+- **Lokalt test:** kör en enkel server på datorn, t.ex. `python -m http.server --bind 127.0.0.1`,
   och öppna `http://localhost:...`. (localhost räknas som säkert, så installation funkar där.)
 - **På nätet:** lägg filerna på en gratis statisk värd med https – t.ex. GitHub Pages, Netlify eller
   Cloudflare Pages. Då blir den installerbar var som helst.
@@ -101,25 +121,19 @@ syns ingen installationsknapp när filen öppnas direkt via `file://`.
 
 Appen har nu en **service worker** (`sw.js`) som registreras automatiskt när den serveras över
 http(s). Den cachar appfilerna så att appen fungerar helt offline och blir installerbar.
-Vid ny release: bumpa `CACHE_VERSION` i `sw.js` så gamla cachade filer rensas.
+Vid ny release, uppdatera `APP_VERSION` och `CACHE_VERSION` tillsammans.
+Publicera även `supabase.min.js`, `zxing.min.js`, `zxing.LICENSE.txt`, manifest och ikoner.
+Håll lokala säkerhetskopior utanför det som publiceras.
 
 ⚠️ **Obs:** `localStorage` är knutet till *origin*. Data du loggat via `file://` följer inte
 automatiskt med till `http://localhost` eller en webbadress. Byter du sätt att öppna appen:
 exportera en säkerhetskopia först och importera den på det nya stället.
 
-## Framtid: synk mellan enheter
+## Synk mellan enheter
 
-En riktig **synk-knapp** (att ändringar på datorn dyker upp på mobilen automatiskt) kräver ett
-**ställe att lagra datan centralt** – appen kan inte synka enbart från `localStorage`. Alternativ,
-från enklast till mest "riktig" synk:
+Öppna **Mål → Moln-synk** och logga in med samma konto på alla dina enheter.
+Synken hämtar molnets data, slår ihop poster och skickar upp ändringar. Senaste ändringen
+per post gäller. Dina uppgifter finns kvar lokalt om du loggar ut. Använd en egen
+webbläsarprofil för Matlogg.
 
-1. **Mappsynk utan server:** spara/läs backup-JSON i en redan synkad mapp (OneDrive, Dropbox,
-   iCloud Drive). Ingen server behövs, men det blir manuell export/import.
-2. **Hostad backend / synktjänst:** t.ex. Supabase, Firebase eller en liten egen server. Ger
-   automatisk synk och inloggning, men kräver ett konto/server och lite mer kod.
-
-Kort sagt: ja, automatisk synk behöver en server eller en molntjänst. Mappsynk är det enklaste
-mellansteget om man vill slippa det.
-
-📋 En konkret implementationsplan för Supabase-synk (tabell, RLS, auth, synkflöde, hosting) finns
-i [TODO.md](TODO.md).
+Teknisk bakgrund och SQL för Supabase finns i [TODO.md](TODO.md).

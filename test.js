@@ -4,7 +4,7 @@
    och de fall där appen tidigare gjorde ingenting utan att säga till.
 
    Täcker INTE: utseende/layout (jsdom räknar ingen CSS), riktiga pekgester på iOS/Android,
-   service workern, eller Supabase-synken (biblioteket kopplas bort här). Prova alltid på
+   webbläsarens riktiga offlinecache eller Supabase-servern. Prova alltid på
    telefonen också — se avsnittet "Tester" i README. */
 const fs = require('fs');
 const path = require('path');
@@ -27,6 +27,10 @@ function boot(seed){
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     beforeParse(win){
+      win.scrollTo=()=>{};
+      // jsdom har dialog-element men saknar webbläsarens modala fönster.
+      win.HTMLDialogElement.prototype.showModal=function(){ this.open=true; };
+      win.HTMLDialogElement.prototype.close=function(){ this.open=false; };
       Object.keys(seed||{}).forEach(function(k){ win.localStorage.setItem(k, JSON.stringify(seed[k])); });
     }
   });
@@ -904,6 +908,152 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     win.close();
   }
 
+  console.log('\n34. Kamera → EAN-13 → Open Food Facts → skafferi');
+  {
+    const win=boot(), el=s=>q(win,s);
+    click(win,el('#tab-skafferi'));
+    win.ZXing=require('./zxing.min.js');
+    // Svartvita streck för EAN 3017620422003 med ljusa marginaler. Riktig avkodning, simulerad videokälla.
+    const bits='000000000000 101 0001101 0011001 0010001 0000101 0011011 0001101 01010 1011100 1101100 1101100 1110010 1110010 1000010 101 000000000000'.replace(/ /g,'');
+    const width=bits.length*4, pixels=new Uint8ClampedArray(width*100*4);
+    for(let i=0;i<pixels.length;i+=4){
+      pixels.fill(bits[Math.floor(i/16)%bits.length]==='1'?0:255,i,i+3); pixels[i+3]=255;
+    }
+    const video=el('#scan-frame video');
+    Object.defineProperties(video,{videoWidth:{value:width},videoHeight:{value:100},readyState:{value:4}});
+    video.play=async()=>{};
+    win.HTMLCanvasElement.prototype.getContext=()=>({drawImage(){},getImageData(){return {data:pixels};}});
+    let stopped=false,requests=0;
+    win.navigator.mediaDevices={getUserMedia:async()=>({getTracks:()=>[{stop(){stopped=true;}}]})};
+    win.fetch=async(url,opts)=>{
+      requests++;
+      check('uppslag med rätt kod utan bild eller nyckel',url.includes('/3017620422003.json?') && !opts.body && !opts.headers);
+      return {ok:true,json:async()=>({product:{code:'3017620422003',product_name_sv:'Provvara',product_name:'Test',brands:'Märke',nutriments:{'energy-kcal_100g':539,proteins_100g:6.3}}})};
+    };
+    await win.openScanner(); await sleep(20);
+    check('avläst kod stoppar kameran direkt',stopped && requests===1);
+    check('förslag med svenskt namn och näringsvärden',el('#scan-name')?.value==='Provvara · Märke' && el('#scan-kcal').value==='539' && el('#scan-protein').value==='6.3');
+    check('inget sparas innan bekräftelse',!win.localStorage.getItem('matlogg.foods'));
+    el('#scan-protein').value='6,4'; click(win,el('#scan-save'));
+    const f=win.collectState().foods.at(-1);
+    check('rättad produkt sparas per 100 g',f.barcode==='3017620422003' && f.protein===6.4 && f.unit==='g');
+    const half=win.foodMacros(f,50);
+    check('50 g räknas med varans värden och avrundas som övriga måltider',half.kcal===270 && half.protein===3);
+    win.navigator.mediaDevices=undefined;
+    await win.openScanner(); await win.lookupBarcode('3017620422003');
+    check('dubblett upptäcks lokalt',requests===1 && /redan/.test(el('#scan-status').textContent));
+    await win.lookupBarcode('3017620422004');
+    check('fel kontrollsiffra stoppas före nätanrop',requests===1 && /Kontrollera/.test(el('#scan-status').textContent));
+    check('EAN-8 och UPC-A stöds',win.validBarcode('96385074') && win.validBarcode('036000291452') && win.sameBarcode('0036000291452','036000291452'));
+    const drink=win.productFood({quantity:'1,5 l',nutriments:{'energy-kj_100g':418,proteins_100g:0}});
+    check('kJ, ml och nollvärden tolkas rätt',drink.unit==='ml' && drink.kcal===100 && drink.protein===0);
+    win.fetch=async()=>({ok:true,json:async()=>({product:{product_name:'Mjölk',nutriments:{'energy-kcal_100g':45}}})});
+    el('#scan-code').value='9638 5074';
+    el('#scan-form').dispatchEvent(new win.Event('submit',{cancelable:true}));
+    await sleep(10);
+    check('saknat protein blir ett tomt fält',el('#scan-protein').value==='');
+    click(win,el('#scan-save'));
+    check('saknat värde kräver komplettering',!win.collectState().foods.some(f=>f.barcode==='96385074'));
+    win.closeScanner();
+    await win.openScanner();
+    win.fetch=async()=>({ok:false,status:404});
+    await win.lookupBarcode('96385074');
+    check('okänd produkt kan fyllas i manuellt',el('#scan-name').value==='' && /saknas/.test(el('#scan-status').textContent));
+    win.closeScanner(); await win.openScanner();
+    let release;
+    win.fetch=()=>new Promise(resolve=>{ release=resolve; });
+    const waiting=win.lookupBarcode('96385074'); win.closeScanner();
+    release({ok:true,json:async()=>({product:{product_name:'Sen'}})}); await waiting;
+    check('avbruten sökning visar inget resultat',el('#scan-preview').hidden && !el('#scanner').open);
+    let grant;
+    stopped=false;
+    win.navigator.mediaDevices={getUserMedia:()=>new Promise(resolve=>{ grant=resolve; })};
+    const opening=win.openScanner();
+    win.closeScanner();
+    grant({getTracks:()=>[{stop(){stopped=true;}}]});
+    await opening;
+    check('sent kameratillstånd lämnar ingen ström öppen',stopped && !video.srcObject);
+    win.navigator.mediaDevices=undefined;
+    await win.openScanner();
+    win.fetch=async()=>{ throw Error('offline'); };
+    await win.lookupBarcode('96385074');
+    check('nätverksfel ger besked och möjlighet att försöka igen',!el('#scan-form').hidden && /nätet/.test(el('#scan-status').textContent));
+    win.closeScanner();
+    const copy=boot();
+    copy.mergeData(JSON.parse(JSON.stringify(win.collectState())));
+    check('streckkoden följer med vid import',copy.collectState().foods.some(x=>x.barcode===f.barcode));
+    copy.close(); win.close();
+  }
+  console.log('\n35. Lagringsfel, synk och import');
+  {
+    const win=boot();
+    q(win,'#m-desc').value='Test'; win.saveDraft();
+    const storage=win.Storage.prototype, orig=storage.setItem;
+    let blocked='matlogg.meals';
+    storage.setItem=function(k,v){ if(k===blocked) throw Error('fullt'); orig.call(this,k,v); };
+    win.addMeal();
+    check('felmeddelandet står kvar och utkastet finns kvar',/Kunde inte spara/.test(toastText(win)) && !!win.localStorage.getItem('matlogg.draft'));
+    check('misslyckad måltid läggs inte i minnet',!win.collectState().meals[TODAY] && q(win,'#m-desc').value==='Test');
+    blocked='matlogg.body';
+    const data={meals:{[TODAY]:[LUNCH,LUNCH]},body:[{date:TODAY,weight:75}]};
+    let failed=false;
+    try{ win.mergeData(data); }catch(e){ failed=true; }
+    check('halvfärdig import återställs vid skrivfel',failed && !meals(win)[TODAY] && !win.collectState().meals[TODAY]);
+    storage.setItem=orig;
+    failed=false;
+    try{ win.mergeData({...data,favorites:[{desc:42}]}); }catch(e){ failed=true; }
+    check('ogiltig fil påverkar inte tidigare data',failed && !meals(win)[TODAY]);
+    win.mergeData(data); win.mergeData(data);
+    check('dubbla id i filen ger en måltid även vid upprepad import',meals(win)[TODAY].length===1);
+    const before=meals(win)[TODAY][0];
+    syncMerge(win,{meals:{[TODAY]:[{...before,up:before.up+1,items:[{name:'Ris',amount:100,kcal:200,protein:7,unit:'g'}]}]}});
+    syncMerge(win,{meals:{[TODAY]:[{...before,up:before.up+2,parts:[{desc:'Ägg',kcal:100,protein:7}]}]}});
+    check('borttagen ingrediens försvinner vid synk',!meals(win)[TODAY][0].items && meals(win)[TODAY][0].parts.length===1);
+    click(win,q(win,'#tab-mal'));
+    syncMerge(win,{settings:{up:Date.now()+100,kcalGoal:'2345'}}); win.backgroundRender();
+    check('synkat mål visas direkt',q(win,'#g-kcal').value==='2345');
+    win.close();
+  }
+  console.log('\n36. Mätdatum och försenade AI-svar');
+  {
+    const win=boot({'matlogg.apikey':'test'});
+    q(win,'#m-desc').value='Ris';
+    let send;
+    win.fetch=()=>new Promise(resolve=>{send=resolve;});
+    const pending=win.runEstimate();
+    q(win,'#m-desc').value='Mjölk'; q(win,'#m-kcal').value='50';
+    send({ok:true,json:async()=>({content:[{type:'text',text:'{"kcal":400,"protein":5}'}]})});
+    await pending;
+    check('sen AI-uppskattning skriver inte över ny mat',q(win,'#m-kcal').value==='50');
+    click(win,q(win,'#tab-kropp'));
+    shiftClock(win,1); win.handleResume();
+    check('mätdatum följer dygnet automatiskt',q(win,'#b-date').value===win.todayStr());
+    q(win,'#b-weight').value='70'; click(win,q(win,'#b-add'));
+    check('mätningen sparas på rätt dag',win.collectState().body[0].date===win.todayStr());
+    q(win,'#b-date').value=YEST; q(win,'#b-date').dispatchEvent(new win.Event('change'));
+    shiftClock(win,2); win.handleResume();
+    check('medvetet valt datum bevaras',q(win,'#b-date').value===YEST);
+    win.close();
+  }
+
+  console.log('\n37. Appens offlinefiler och cache');
+  {
+    const events={},removed=[];
+    let version,shell,pending;
+    const self={addEventListener:(name,fn)=>{events[name]=fn;},skipWaiting(){},clients:{claim(){}}};
+    const caches={
+      async open(name){version=name;return {addAll(files){shell=files;}};},
+      async keys(){return [version,'matlogg-v19','annan-app'];},
+      async delete(name){removed.push(name);}
+    };
+    require('vm').runInNewContext(fs.readFileSync(path.join(__dirname,'sw.js'),'utf8'),{self,caches});
+    const ev={waitUntil(p){pending=p;}};
+    events.install(ev); await pending;
+    check('alla offlinefiler finns, inklusive avkodaren',shell.includes('./zxing.min.js') && shell.every(f=>fs.existsSync(path.join(__dirname,f))));
+    check('app och cache har samma version',version==='matlogg-v'+RAW.match(/const APP_VERSION = (\d+)/)[1]);
+    events.activate(ev); await pending;
+    check('bara Matloggs gamla cache tas bort',removed.join(',')==='matlogg-v19');
+  }
   console.log('\n' + (fail ? '✗ '+fail+' fel' : '✓ allt gick igenom') + '  ('+pass+' kontroller)');
   process.exit(fail ? 1 : 0);
 })();

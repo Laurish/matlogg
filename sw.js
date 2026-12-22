@@ -1,12 +1,13 @@
 /* Matlogg service worker — gör appen installerbar och offline-kapabel när den serveras över https/localhost.
    Bump CACHE_VERSION vid varje release så gamla filer rensas. */
-const CACHE_VERSION = 'matlogg-v20';
+const CACHE_VERSION = 'matlogg-v21';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
   './supabase.min.js',
+  './zxing.min.js',
   './icon-192.png',
   './icon-180.png',
   './icon-512.png',
@@ -24,7 +25,7 @@ self.addEventListener('install', function(e){
 self.addEventListener('activate', function(e){
   e.waitUntil(
     caches.keys().then(function(keys){
-      return Promise.all(keys.filter(function(k){ return k!==CACHE_VERSION; })
+      return Promise.all(keys.filter(function(k){ return k.startsWith('matlogg-v') && k!==CACHE_VERSION; })
         .map(function(k){ return caches.delete(k); }));
     }).then(function(){ return self.clients.claim(); })
   );

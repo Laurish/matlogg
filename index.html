@@ -269,6 +269,26 @@
     .chip-desc{max-width:150px;}
     .pill{padding:6px 10px; font-size:13px;}
   }
+  #scanner{color:var(--ink); width:min(440px,94vw); max-height:90dvh; padding:20px; margin:auto; overflow:auto;}
+  #scanner::backdrop{background:rgba(10,21,16,.55);}
+  #scanner .scan-row{display:flex; align-items:center; gap:10px; justify-content:space-between;}
+  #scanner .scan-row .btn{width:auto; flex-shrink:0;}
+  #scanner .hint{line-height:1.5;}
+  #scan-frame{position:relative; margin:12px 0;}
+  #scan-frame video{display:block; width:100%; height:min(34vh,225px); object-fit:cover; background:#151917; border-radius:12px;}
+  #scan-frame::after{content:""; position:absolute; inset:32% 7%; border:2px solid white; border-radius:8px; box-shadow:0 0 0 1px #0004;}
+  #scan-status{margin:12px 0; font-size:14px; line-height:1.45;}
+  #scan-preview .grid2{gap:8px; grid-template-columns:repeat(2,minmax(0,1fr));}
+  #scanner input,#scanner select{min-width:0;}
+  #scan-kcal{padding-right:46px;}
+  #scan-protein{padding-right:85px;}
+  #food-list .row-desc{min-width:0; overflow-wrap:anywhere;}
+  @media(max-width:400px){
+    #food-list .row-macros .muted{display:block; text-align:right;}
+    #scan-preview .grid2{grid-template-columns:1fr;}
+  }
+  #scan-preview .btn{margin-top:14px;}
+  #scan-open{margin:12px 0 16px;}
 </style>
 </head>
 <body>
@@ -279,6 +299,7 @@
         <div class="subtitle">energi · protein · kropp</div>
       </div>
     </div>
+    <div id="storage-error" role="alert" hidden style="color:var(--error);margin-bottom:12px"></div>
     <div class="tabs" role="tablist" aria-label="Vyer">
       <button class="tab" id="tab-idag" role="tab" aria-selected="true"><span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg></span><span>Idag</span></button>
       <button class="tab" id="tab-kropp" role="tab" aria-selected="false"><span class="tab-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5.5" r="3"/><path d="M5.5 21v-5.5a6.5 6.5 0 0 1 13 0V21"/></svg></span><span>Kropp</span></button>
@@ -298,6 +319,26 @@
     </div>
   </div>
 
+<dialog id="scanner" class="card" aria-labelledby="scan-title">
+  <div class="scan-row">
+    <strong id="scan-title">Skanna streckkod</strong>
+    <button class="btn btn-ghost btn-sm" id="scan-close" autofocus>Stäng</button>
+  </div>
+  <div id="scan-frame" hidden><video muted playsinline autoplay></video></div>
+  <div id="scan-status" role="status"></div>
+  <form id="scan-form">
+    <label class="field-label" for="scan-code">Skriv streckkodens siffror</label>
+    <div class="scan-row">
+      <input id="scan-code" inputmode="numeric" autocomplete="off" placeholder="8, 12 eller 13 siffror">
+      <button class="btn btn-primary" type="submit">Hämta</button>
+    </div>
+  </form>
+  <div id="scan-preview" hidden></div>
+  <div class="hint" style="margin-top:14px">Bilden stannar på enheten. Bara koden skickas till
+    <a class="green" href="https://world.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">Open Food Facts</a> (ODbL).
+  </div>
+</dialog>
+<script defer src="zxing.min.js"></script>
 <script src="supabase.min.js"></script>
 <script>
 /* ---------- ikoner (dekorativa: aria-hidden) ---------- */
@@ -362,15 +403,37 @@ function accountSettingsKey(s){
   return JSON.stringify(Object.keys(s||{}).filter(function(k){ return k!=='up' && DEVICE_PREFS.indexOf(k)<0; }).sort()
     .map(function(k){ return [k, s[k]]; }));
 }
-function save(k, v){
+// Skriv samhörande poster tillsammans. Återställ redan skrivna nycklar vid lagringsfel.
+function saveBatch(entries){
+  const written=[];
   try{
-    // settings får en tidsstämpel när kontots del ändras så "nyast vinner" i synken
-    if(k===LS.settings && !syncSuppress && v && typeof v==='object'
-       && accountSettingsKey(v) !== accountSettingsKey(load(LS.settings, null) || DEFAULT_SETTINGS)) v.up = Date.now(); // ny enhet: inget sparat än = standardvärdena
-    localStorage.setItem(k, JSON.stringify(v));
-    if(SYNC_KEYS[k] && !syncSuppress) scheduleSync();
+    for(const [k,v] of entries){
+      const before=localStorage.getItem(k), next=JSON.stringify(v);
+      if(before===next) continue;
+      localStorage.setItem(k,next);
+      written.push([k,before]);
+    }
+  }catch(e){
+    let restored=true;
+    for(const [k,v] of written.reverse()){
+      try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v); }
+      catch(err){ restored=false; }
+    }
+    const msg=restored ? 'Kunde inte spara. Kontrollera ledigt utrymme och försök igen.' : 'Ofullständig sparning. Exportera en säkerhetskopia innan du fortsätter.';
+    const el=$('#storage-error'); el.textContent=msg; el.hidden=false;
+    toast(msg,true);
+    return false;
   }
-  catch(e){ toast('Kunde inte spara — lagringen kan vara full eller blockerad (privat läge?). Exportera en säkerhetskopia.', true); }
+  if(!syncSuppress && written.some(([k])=>SYNC_KEYS[k])){
+    $('#storage-error').hidden=true;
+    scheduleSync();
+  }
+  return true;
+}
+function save(k,v){
+  if(k===LS.settings && !syncSuppress &&
+     accountSettingsKey(v)!==accountSettingsKey(load(LS.settings,null)||DEFAULT_SETTINGS)) v.up=Date.now();
+  return saveBatch([[k,v]]);
 }
 function uid(){ return Date.now()+'-'+Math.random().toString(36).slice(2,8); }
 
@@ -422,9 +485,14 @@ let searchList = [];  // sökträffar i renderad ordning, refereras via data-si
    synkas som raderingar mellan enheter istället för att gamla kopior återuppstår */
 let tombstones = load(LS.tombstones, { meals:{}, body:{}, foods:{}, favorites:{} });
 ['meals','body','foods','favorites'].forEach(function(c){ if(!tombstones[c]) tombstones[c]={}; });
-function markDeleted(col, key){
-  tombstones[col][key] = Date.now();
-  save(LS.tombstones, tombstones);
+function saveCollection(col,next,removed=[],restored=[]){
+  if(!removed.length && !restored.length) return save(LS[col],next);
+  const log={...tombstones,[col]:{...tombstones[col]}};
+  removed.forEach(k=>{ log[col][k]=Date.now(); });
+  restored.forEach(k=>{ delete log[col][k]; });
+  if(!saveBatch([[LS[col],next],[LS.tombstones,log]])) return false;
+  tombstones=log;
+  return true;
 }
 
 /* ---------- favoriter ---------- */
@@ -433,15 +501,19 @@ function isFavorite(desc){ const k=favKey(desc); return favorites.some(f=>favKey
 function toggleFavorite(entry){
   const k = favKey(entry.desc); if(!k) return;
   const idx = favorites.findIndex(f=>favKey(f.desc)===k);
-  if(idx>=0){ favorites.splice(idx,1); markDeleted('favorites', k); toast('Borttagen ur favoriter.'); }
+  if(idx>=0){
+    const next=favorites.filter((_,i)=>i!==idx);
+    if(!saveCollection('favorites',next,[k])) return;
+    favorites=next; toast('Borttagen ur favoriter.');
+  }
   else {
     const fav = { id: uid(), desc: entry.desc, kcal: entry.kcal||0, protein: entry.protein||0, up: Date.now() };
     if(Array.isArray(entry.items)) fav.items = entry.items.map(function(it){ return Object.assign({}, it); });
     if(Array.isArray(entry.parts)) fav.parts = entry.parts.map(function(p){ return Object.assign({}, p); });
+    if(!save(LS.favorites,favorites.concat(fav))) return;
     favorites.push(fav);
     toast('Sparad som favorit — finns nu alltid i Snabbval.');
   }
-  save(LS.favorites, favorites);
 }
 
 /* metod i lägg till-kortet: 'ai' | 'skafferi' | 'manuell' */
@@ -486,8 +558,13 @@ function saveDraft(){
   try{ localStorage.setItem(LS.draft, JSON.stringify({ desc:desc, kcal:kcal, protein:protein,
     mealType:mealType, builderRows:builderRows, manualParts:manualParts, aiEst:aiEst, day:day, at:Date.now() })); }catch(e){}
 }
-function saveDraftDebounced(){ clearTimeout(draftTimer); draftTimer=setTimeout(saveDraft, 500); }
-function clearDraft(){ clearTimeout(draftTimer); carriedFields = null; draftDay = null; aiEst = null; try{ localStorage.removeItem(LS.draft); }catch(e){} }
+function saveDraftDebounced(){
+  estimateRevision++;
+  const status=$('#ai-status');
+  if(status) status.textContent='';
+  clearTimeout(draftTimer); draftTimer=setTimeout(saveDraft,500);
+}
+function clearDraft(){ estimateRevision++; clearTimeout(draftTimer); carriedFields = null; draftDay = null; aiEst = null; try{ localStorage.removeItem(LS.draft); }catch(e){} }
 const DRAFT_MAX_AGE = 12*3600*1000; // äldre utkast är inte längre "appen dog mitt i" — då är risken större att de hamnar fel
 let draftDay = null;                // utkastets dag när den skiljer sig från idag — användaren väljer själv i kortet
 function restoreDraft(){
@@ -522,7 +599,7 @@ function applyPendingDraftFields(){
 const SUPABASE_URL = 'https://schgcawfirvzlemwdoqf.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNjaGdjYXdmaXJ2emxlbXdkb3FmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwMDIyMzcsImV4cCI6MjA5MzU3ODIzN30.6HYHPlZF3gXlFoR30qVJjJ6-zVYyKEv8P-MTrNBOjYo';
 const SYNC_TABLE = 'matlogg_state';
-const APP_VERSION = 20; // håll i takt med CACHE_VERSION i sw.js
+const APP_VERSION = 21; // håll i takt med CACHE_VERSION i sw.js
 
 let sb = null;              // supabase-klient
 let syncUser = null;        // inloggad användare (null = utloggad)
@@ -569,6 +646,18 @@ function initSync(){
 /* ---- synk-merge: "nyast vinner" per post (fältet up = senast ändrad), raderingar propageras ---- */
 function tombOf(col, key){ return (tombstones[col]||{})[key] || 0; }
 function mergeSynced(inc){
+  const before=collectState();
+  // Arbeta med egna listor så en misslyckad synk inte lämnar halvändrade värden.
+  meals=Object.fromEntries(Object.entries(meals).map(([d,rows])=>[d,rows.slice()]));
+  body=body.slice(); foods=foods.slice(); favorites=favorites.slice();
+  tombstones=JSON.parse(JSON.stringify(tombstones));
+  try{ return mergeRemote(inc); }
+  catch(e){
+    ({meals,body,foods,favorites,settings,tombstones}=before);
+    applyTheme(); throw e;
+  }
+}
+function mergeRemote(inc){
   inc = inc || {};
   const before = JSON.stringify([meals, body, foods, favorites, settings]);
   // 1) slå ihop raderingsloggarna (senaste raderingstid vinner)
@@ -581,13 +670,13 @@ function mergeSynced(inc){
   if(inc.meals && typeof inc.meals==='object'){
     Object.keys(inc.meals).forEach(function(d){
       const local = meals[d] || [];
-      const byId = {}; local.forEach(function(e){ byId[e.id] = e; });
+      const byId = new Map(local.map((e,i)=>[e.id,i]));
       (inc.meals[d]||[]).forEach(function(e){
         if(!e || !e.id) return;
         if(tombOf('meals', e.id) > (e.up||0)) return;
-        const ex = byId[e.id];
-        if(!ex){ byId[e.id] = e; local.push(e); }
-        else if((e.up||0) > (ex.up||0)){ Object.assign(ex, e); }
+        const idx = byId.get(e.id);
+        if(idx===undefined){ byId.set(e.id,local.length); local.push(e); }
+        else if((e.up||0) > (local[idx].up||0)) local[idx]=e; // även borttagna delar ska försvinna
       });
       meals[d] = local;
     });
@@ -643,9 +732,8 @@ function mergeSynced(inc){
   ['meals','body','foods','favorites'].forEach(function(col){
     Object.keys(tombstones[col]).forEach(function(k){ if(tombstones[col][k] < cutoff) delete tombstones[col][k]; });
   });
-  save(LS.meals, meals); save(LS.body, body); save(LS.foods, foods);
-  save(LS.favorites, favorites); save(LS.settings, settings);
-  save(LS.tombstones, tombstones);
+  if(!saveBatch([[LS.meals,meals],[LS.body,body],[LS.foods,foods],[LS.favorites,favorites],
+                 [LS.settings,settings],[LS.tombstones,tombstones]])) throw new Error('Lokal lagring misslyckades');
   // returnera om något faktiskt ändrades (så synken kan avstå från onödig omritning)
   return JSON.stringify([meals, body, foods, favorites, settings]) !== before;
 }
@@ -788,19 +876,17 @@ function addedToast(msg, ids){
    Det som ångras får en ny tidsstämpel (up) — då vinner det över raderingsloggen även på
    andra enheter som redan hunnit synka raderingen. */
 function undoAdded(d, ids){
-  const gone = {}; ids.forEach(function(id){ gone[id] = 1; markDeleted('meals', id); });
-  meals[d] = (meals[d]||[]).filter(function(e){ return !gone[e.id]; });
-  save(LS.meals, meals); render(true);
+  if(!saveDay(d,(meals[d]||[]).filter(e=>!ids.includes(e.id)),ids)) return;
+  render(true);
   toast(ids.length>1 ? 'Ångrat — '+ids.length+' måltider borttagna.' : 'Ångrat — måltiden togs bort.');
 }
-function restoreMeals(d, entries, at){
-  const now = Date.now(), ids = {};
-  entries.forEach(function(e){ ids[e.id] = 1; delete tombstones.meals[e.id]; });
-  save(LS.tombstones, tombstones);
-  const arr = (meals[d]||[]).filter(function(e){ return !ids[e.id]; });
+function restoreMeals(d, entries, at, removed=[]){
+  const now = Date.now(), ids = entries.map(e=>e.id);
+  const arr = (meals[d]||[]).filter(e=>!ids.includes(e.id) && !removed.includes(e.id));
   const back = entries.map(function(e){ return Object.assign({}, e, { up: now }); });
   Array.prototype.splice.apply(arr, [Math.min(Math.max(0, at), arr.length), 0].concat(back));
-  meals[d] = arr; save(LS.meals, meals); render(true);
+  if(!saveDay(d,arr,removed,ids)) return false;
+  render(true); return true;
 }
 
 /* ---------- firande när proteinmålet nås ---------- */
@@ -1201,8 +1287,17 @@ function imageToJpegBase64(file, maxSide){
     img.src = url;
   });
 }
+// Bara den senaste förfrågan får fylla i ett fortfarande oförändrat formulär.
+let estimateRevision=0;
+function estimateGuard(){
+  const revision=++estimateRevision;
+  const signature=()=>JSON.stringify([day,tab,mealType,addMethod(),$('#m-desc')?.value,$('#m-kcal')?.value,$('#m-protein')?.value]);
+  const before=signature();
+  return ()=>revision===estimateRevision && signature()===before;
+}
 async function runPhotoEstimate(file){
   if(!file || !apiKey) return;
+  const current=estimateGuard();
   const btn=$('#ai-photo'), status=$('#ai-status');
   const hint = ($('#m-desc') && $('#m-desc').value || '').trim();
   const oldHTML = btn ? btn.innerHTML : '';
@@ -1210,6 +1305,7 @@ async function runPhotoEstimate(file){
   if(status){ status.style.color='var(--muted)'; status.textContent='Skickar bilden till AI:n…'; }
   try{
     const r = await estimatePhoto(await imageToJpegBase64(file), hint, apiKey);
+    if(!current()) return;
     // läs fälten först nu — en omritning under väntan kan ha bytt ut dem
     const d = $('#m-desc'); if(d && !d.value.trim() && r.desc) d.value = r.desc;
     if($('#m-kcal')) $('#m-kcal').value = r.kcal;
@@ -1220,6 +1316,7 @@ async function runPhotoEstimate(file){
     const st = $('#ai-status');
     if(st){ st.style.color='var(--green)'; st.textContent='Uppskattat från bilden ✓'+(aiEst ? ' — '+partsSummary(aiEst.parts) : '')+'. Kolla beskrivning och värden innan du lägger till.'; }
   }catch(err){
+    if(!current()) return;
     const st = $('#ai-status');
     if(st){ st.style.color='var(--error)'; st.textContent='Kunde inte uppskatta bilden: '+((err&&err.message)||'okänt fel')+'. Fyll i manuellt.'; }
   }finally{
@@ -1232,17 +1329,20 @@ async function runEstimate(){
   const desc = (descEl && descEl.value || '').trim();
   if(!desc){ if(status){ status.style.color='var(--muted)'; status.textContent='Skriv en beskrivning först.'; } return; }
   if(!apiKey) return;
+  const current=estimateGuard();
   const oldHTML = btn ? btn.innerHTML : '';
   if(btn){ btn.disabled=true; btn.textContent='Uppskattar…'; }
   if(status){ status.textContent=''; }
   try{
     const r = await estimateMacros(desc, apiKey);
+    if(!current()) return;
     if($('#m-kcal')) $('#m-kcal').value = r.kcal;
     if($('#m-protein')) $('#m-protein').value = r.protein;
     aiEst = r.parts ? { desc: desc, parts: r.parts } : null;
     saveDraft(); // uppskattningen ska överleva om mobilen dödar appen innan man hunnit lägga till
     if(status){ status.style.color='var(--green)'; status.textContent='Uppskattat ✓ — '+(r.parts ? partsSummary(r.parts)+'. Justera' : 'justera')+' vid behov.'; }
   }catch(err){
+    if(!current()) return;
     if(status){ status.style.color='var(--error)'; status.textContent='Kunde inte uppskatta: '+((err&&err.message)||'okänt fel')+'. Fyll i manuellt.'; }
   }finally{
     if(btn){ btn.disabled=false; btn.innerHTML = oldHTML; }
@@ -1330,6 +1430,9 @@ function render(preserveForm){
     const active = document.activeElement;
     tc0.querySelectorAll('input, select, textarea').forEach(function(el){
       if(!el.id || el.type==='file' || el.type==='checkbox' || el.type==='radio') return;
+      // Följ dagens datum och synkade mål, men bevara ett avsiktligt datumval och pågående inmatning.
+      if(el.id==='b-date' && el.value===el.defaultValue && !el.dataset.chosen) return;
+      if(el.id.startsWith('g-') && el!==active && el.getAttribute('aria-invalid')!=='true') return;
       saved[el.id] = el.value;
       if(el===active){
         focusInfo = { id: el.id, start: null, end: null };
@@ -1353,6 +1456,7 @@ function render(preserveForm){
     Object.keys(saved).forEach(function(id){
       const el = document.getElementById(id);
       if(el && el.type!=='file' && el.type!=='checkbox' && el.type!=='radio') el.value = saved[id];
+      if(el && id==='b-date') el.dataset.chosen='1';
     });
     if(focusInfo){
       const el = document.getElementById(focusInfo.id);
@@ -1584,15 +1688,11 @@ function splitEditedMeal(){
     .concat(cleanEditParts().map(function(p){ return { id: uid(), type: type, desc: p.desc, kcal: p.kcal, protein: p.protein, up: now }; }));
   if(pieces.length<2) return;
   const prevProtein = totalsFor(d0).protein;
-  markDeleted('meals', cur.id);
-  Array.prototype.splice.apply(arr, [idx, 1].concat(pieces));
-  save(LS.meals, meals);
+  if(!saveDay(d0,arr.slice(0,idx).concat(pieces,arr.slice(idx+1)),[cur.id])) return;
   editingMealId=null; editItems=null; editParts=null; editType=null;
   maybeCelebrate(prevProtein); render();
   toast('Uppdelad i '+pieces.length+' rader.', false, function(){
-    const gone = {}; pieces.forEach(function(p){ gone[p.id] = 1; markDeleted('meals', p.id); });
-    meals[d0] = (meals[d0]||[]).filter(function(e){ return !gone[e.id]; });
-    restoreMeals(d0, [cur], idx);
+    if(!restoreMeals(d0,[cur],idx,pieces.map(p=>p.id))) return;
     toast('Ångrat — måltiden är hel igen.');
   });
 }
@@ -1909,7 +2009,7 @@ function bodyHTML(){
         if(typeof b.waist==='number') macros+='<span class="green">'+b.waist+' cm</span>';
         return '<div class="hist-row"><div class="hist-date">'+prettyDate(b.date)+'</div>'
           +'<div style="flex:1;font-variant-numeric:tabular-nums">'+macros+'</div>'
-          +'<button class="icon-btn" data-act="del-measure" data-id="'+b.id+'">'+trashSVG+'</button></div>';
+          +'<button class="icon-btn" data-act="del-measure" aria-label="Ta bort mätning '+prettyDate(b.date)+'" data-id="'+b.id+'">'+trashSVG+'</button></div>';
       }).join('') + '</div>' : '';
 
   const emptyState = sorted.length===0 ? '<div class="card empty">Registrera din första mätning ovan så ritas grafen här.</div>' : '';
@@ -1918,7 +2018,7 @@ function bodyHTML(){
   + '<div class="grid2">'+statCard('Vikt',lastW,'kg',dW,'var(--blue)')+statCard('Mage',lastWa,'cm',dWa,'var(--green)')+'</div>'
   + '<div class="card hero-pad">'
   +   '<div class="chart-title">Registrera mätning</div>'
-  +   '<input id="b-date" type="date" value="'+todayStr()+'" max="'+todayStr()+'" style="margin-bottom:8px">'
+  +   '<input id="b-date" aria-label="Mätdatum" type="date" value="'+todayStr()+'" max="'+todayStr()+'" style="margin-bottom:8px">'
   +   '<div class="grid2">'
   +     '<div class="field-wrap"><input id="b-weight" type="text" inputmode="decimal" placeholder="vikt"><span class="field-suffix">kg</span></div>'
   +     '<div class="field-wrap"><input id="b-waist" type="text" inputmode="decimal" placeholder="mage"><span class="field-suffix">cm</span></div>'
@@ -2117,11 +2217,172 @@ function syncCardHTML(){
     + '</div>';
 }
 
+/* ---------- Streckkoder i skafferiet ---------- */
+function validBarcode(code){
+  if(!/^(?:\d{8}|\d{12,13})$/.test(code) || /^0+$/.test(code)) return false;
+  return Array.from(code).reverse().reduce((s,c,i)=>s+Number(c)*(i%2 ? 3 : 1),0)%10===0;
+}
+function sameBarcode(a,b){ return !!a && !!b && String(a).padStart(13,'0')===String(b).padStart(13,'0'); }
+function productFood(p){
+  const n = p.nutriments || {};
+  function value(v, max){
+    if(typeof v!=='number' && !(typeof v==='string' && /^\d+([.,]\d+)?$/.test(v.trim()))) return '';
+    const x = Number(String(v).replace(',','.'));
+    return x>=0 && x<=max ? round1(x) : '';
+  }
+  const name = [p.product_name_sv,p.product_name,p.generic_name_sv].find(v=>typeof v==='string' && v.trim()) || '';
+  const brand = typeof p.brands==='string' ? p.brands.split(',')[0].trim() : '';
+  const volume = /^(ml|cl|dl|l)$/i.test(p.product_quantity_unit) || /\d\s*(ml|cl|dl|l|liter|litre)s?\b/i.test(p.quantity);
+  let kcal = value(n['energy-kcal_100g'],1000);
+  const kj = value(n['energy-kj_100g'] ?? n.energy_100g,4184);
+  if(kcal==='' && kj!=='') kcal = Math.round(kj/4.184);
+  return { name:name.trim()+(name && brand && !name.toLowerCase().includes(brand.toLowerCase()) ? ' · '+brand : ''),
+    unit:volume?'ml':'g', kcal, protein:value(n.proteins_100g,100) };
+}
+const scanner = $('#scanner'), scanVideo = $('#scan-frame video');
+let scanTimer, scanSession=0, scanRequest=null;
+function stopScan(){
+  scanSession++;
+  clearTimeout(scanTimer);
+  if(scanRequest) scanRequest.abort();
+  scanRequest=null;
+  if(scanVideo.srcObject) scanVideo.srcObject.getTracks().forEach(t=>t.stop());
+  scanVideo.srcObject=null;
+  $('#scan-frame').hidden=true;
+}
+function closeScanner(){
+  stopScan();
+  if(scanner.open) scanner.close();
+}
+$('#scan-close').onclick=closeScanner;
+scanner.oncancel=stopScan;
+window.addEventListener('pagehide',closeScanner);
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden && scanner.open && !$('#scan-frame').hidden) closeScanner();
+});
+function scanStatus(msg,err){
+  const el=$('#scan-status');
+  el.textContent=msg; el.style.color=err?'var(--error)':'var(--ink)';
+}
+// Läs ett smalt band mitt i bilden. Samma avkodare används även i Safari.
+function decodeBarcode(reader, pixels, width, height){
+  const z=window.ZXing;
+  const src=new z.RGBLuminanceSource(new Int32Array(pixels.buffer,pixels.byteOffset,width*height),width,height);
+  try{ return reader.decode(new z.BinaryBitmap(new z.HybridBinarizer(src))).getText(); }
+  catch(e){ return ''; } // normalt tills alla streck ryms i bild och är i fokus
+}
+async function openScanner(){
+  stopScan();
+  const session=scanSession;
+  $('#scan-form').hidden=false; $('#scan-code').value='';
+  $('#scan-preview').hidden=true; $('#scan-preview').replaceChildren();
+  if(typeof scanner.showModal!=='function'){
+    toast('Skannern behöver en nyare webbläsare. Du kan fylla i maten manuellt här.',true); return;
+  }
+  scanner.showModal();
+  scanStatus('Startar kameran…');
+  if(!navigator.mediaDevices?.getUserMedia || !window.ZXing){
+    scanStatus('Kameraläsning är inte tillgänglig. Öppna appen via https eller skriv koden nedan.'); return;
+  }
+  $('#scan-frame').hidden=false;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280}},audio:false});
+    if(session!==scanSession){ stream.getTracks().forEach(t=>t.stop()); return; }
+    scanVideo.srcObject=stream;
+    await scanVideo.play();
+    if(session!==scanSession) return;
+    const z=window.ZXing, f=z.BarcodeFormat;
+    const reader=new z.MultiFormatOneDReader(new Map([[z.DecodeHintType.POSSIBLE_FORMATS,[f.EAN_13,f.EAN_8,f.UPC_A]]]));
+    const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d',{willReadFrequently:true});
+    if(!ctx) throw new Error('Kamerabilden kan inte läsas');
+    scanStatus('Håll streckkoden vågrätt i ramen. Låt alla streck synas.');
+    function frame(){
+      if(session!==scanSession) return;
+      const w=scanVideo.videoWidth, h=scanVideo.videoHeight;
+      if(w && h && scanVideo.readyState>=2){
+        const band=Math.min(100,h);
+        if(canvas.width!==w || canvas.height!==band){ canvas.width=w; canvas.height=band; }
+        ctx.drawImage(scanVideo,0,(h-band)/2,w,band,0,0,w,band);
+        const code=decodeBarcode(reader,ctx.getImageData(0,0,w,band).data,w,band);
+        if(validBarcode(code)){ lookupBarcode(code); return; }
+      }
+      scanTimer=setTimeout(function(){
+        try{ frame(); }
+        catch(e){ stopScan(); scanStatus('Kamerabilden gick inte att läsa. Skriv siffrorna nedan.',true); }
+      },180);
+    }
+    frame();
+  }catch(e){
+    if(session!==scanSession) return;
+    stopScan();
+    scanStatus('Kameran kunde inte starta. Tillåt kamera i webbläsaren eller skriv siffrorna nedan.',true);
+  }
+}
+$('#scan-code').oninput=function(){
+  stopScan(); scanStatus('Kontrollera siffrorna och tryck på Hämta.');
+};
+$('#scan-form').onsubmit=function(e){ e.preventDefault(); lookupBarcode($('#scan-code').value.replace(/[\s-]/g,'')); };
+async function lookupBarcode(code){
+  stopScan();
+  if(!validBarcode(code)){ scanStatus('Kontrollera streckkoden. Skriv alla 8, 12 eller 13 siffror.',true); return; }
+  $('#scan-code').value=code;
+  const existing=foods.find(f=>sameBarcode(f.barcode,code));
+  if(existing){
+    scanStatus(existing.name+' finns redan i skafferiet. '+existing.kcal+' kcal och '+existing.protein+' g protein '+foodBasisLabel(existing)+'.');
+    return;
+  }
+  const session=scanSession, ctrl=new AbortController();
+  scanRequest=ctrl;
+  const timer=setTimeout(()=>ctrl.abort(),10000);
+  scanStatus('Hämtar näringsvärden…');
+  let p=null;
+  try{
+    const fields='code,product_name_sv,product_name,generic_name_sv,brands,nutriments,quantity,product_quantity_unit';
+    const res=await fetch('https://world.openfoodfacts.org/api/v3/product/'+code+'.json?fields='+fields,
+      {signal:ctrl.signal,credentials:'omit',referrerPolicy:'no-referrer'});
+    if(res.ok){
+      const data=await res.json();
+      p=data.product;
+      if(p?.code && !sameBarcode(p.code,code)) throw new Error('Fel produkt');
+    }else if(res.status!==404) throw new Error('Uppslaget misslyckades');
+  }catch(e){
+    if(session===scanSession) scanStatus('Kunde inte nå produktregistret. Kontrollera nätet och försök igen.',true);
+    return;
+  }finally{ clearTimeout(timer); if(scanRequest===ctrl) scanRequest=null; }
+  if(session!==scanSession || !scanner.open) return;
+  const food=productFood(p||{});
+  const incomplete=!food.name || food.kcal==='' || food.protein==='';
+  scanStatus(code+' · '+(!p ? 'Varan saknas i registret. Fyll i värdena från förpackningen.' :
+    incomplete ? 'Komplettera uppgifterna från förpackningen.' : 'Kontrollera enhet och värden mot förpackningen.'));
+  $('#scan-form').hidden=true;
+  const preview=$('#scan-preview');
+  preview.hidden=false;
+  preview.innerHTML=foodFormHTML(food,'scan')+'<button class="btn btn-primary" id="scan-save">Lägg till i skafferiet</button>';
+  $('#scan-save').onclick=function(){
+    const d=readFood('scan');
+    if(!d.name || !Number.isFinite(d.kcal) || !Number.isFinite(d.protein) || ['#scan-kcal','#scan-protein'].some(id=>{
+      const v=$(id).value; return !v.trim() || badNumber($(id)) || !Number.isFinite(parseNum(v)) || parseNum(v)<0;
+    })){ scanStatus('Ange namn, kcal och protein. Skriv 0 om värdet är noll.',true); return; }
+    if(foods.some(f=>sameBarcode(f.barcode,code))){ scanStatus('Varan finns redan i skafferiet.',true); return; }
+    if(!addFood({...d,barcode:code})){ scanStatus('Kunde inte spara. Kontrollera ledigt utrymme.',true); return; }
+    closeScanner();
+  };
+}
 /* ---------- skafferi (livsmedelsbibliotek) ---------- */
+function addFood(d){
+  const next=foods.concat({id:uid(),up:Date.now(),...d});
+  if(!save(LS.foods,next)) return false;
+  foods=next;
+  foodFilter='';
+  render(!!d.barcode);
+  $('#food-search').value='';
+  toast(d.name+' tillagt i skafferiet.');
+  return true;
+}
 function foodBasisLabel(f){ return f.unit==='st' ? 'per st' : 'per 100 '+f.unit; }
 
-function foodFormHTML(f){
-  const pfx = f ? 'ef' : 'nf';          // edit- resp. new-fält
+function foodFormHTML(f, prefix){
+  const pfx = prefix || (f ? 'ef' : 'nf');
   const nv = f ? escapeHTML(f.name) : '';
   const uv = f ? f.unit : 'g';
   const kv = f ? f.kcal : '';
@@ -2141,7 +2402,7 @@ function foodFormHTML(f){
 function foodListHTML(){
   const q = foodFilter.trim().toLowerCase();
   const sorted = foods.slice().sort(function(a,b){ return a.name.localeCompare(b.name,'sv'); })
-    .filter(function(f){ return !q || f.name.toLowerCase().indexOf(q)!==-1; });
+    .filter(function(f){ return !q || f.name.toLowerCase().includes(q) || (f.barcode||'').includes(q); });
   if(!sorted.length){
     return q ? '<div class="empty" style="border-style:dashed">Inga träffar på \u201d'+escapeHTML(foodFilter)+'\u201d.</div>'
              : '<div class="empty" style="border-style:dashed">Skafferiet är tomt. Lägg till ditt första livsmedel ovan.</div>';
@@ -2154,7 +2415,7 @@ function foodListHTML(){
         +   '<button class="btn btn-primary" data-act="food-edit-save" data-id="'+f.id+'">Spara</button>'
         + '</div></div>';
     }
-    return '<div class="row"><div class="row-desc">'+escapeHTML(f.name)+'</div>'
+    return '<div class="row"><div class="row-desc">'+escapeHTML(f.name)+(f.barcode ? '<div class="small">'+escapeHTML(f.barcode)+'</div>' : '')+'</div>'
       + '<div class="row-macros"><span class="amber">'+f.kcal+'</span><span class="dot">·</span><span class="green">'+f.protein+'g</span> <span class="muted" style="font-size:12px">'+foodBasisLabel(f)+'</span></div>'
       + '<button class="icon-btn" data-act="food-edit" data-id="'+f.id+'" aria-label="Redigera livsmedel">'+pencilSVG+'</button>'
       + '<button class="icon-btn" data-act="food-del" data-id="'+f.id+'" aria-label="Ta bort livsmedel">'+trashSVG+'</button></div>';
@@ -2166,6 +2427,7 @@ function skafferiHTML(){
   + '<div class="card hero-pad">'
   +   '<div class="chart-title">Lägg till livsmedel</div>'
   +   '<div class="hint" style="margin-bottom:10px">Spara baslivsmedel med näringsvärden så kan du snabbt bygga måltider på Idag-fliken.</div>'
+  +   '<button class="btn ai-btn" id="scan-open">'+cameraSVG+' Skanna streckkod</button>'
   +   foodFormHTML(null)
   +   '<button class="btn btn-primary" id="food-add" style="margin-top:12px">'+plusSVG+' Lägg till i skafferiet</button>'
   + '</div>'
@@ -2186,21 +2448,26 @@ function readFood(pfx){
 }
 
 function wireSkafferi(){
+  $('#scan-open').onclick = openScanner;
   const fs = $('#food-search');
-  if(fs) fs.oninput = function(){ foodFilter = fs.value; const fl=$('#food-list'); if(fl) fl.innerHTML = foodListHTML(); };
+  if(fs){
+    fs.placeholder='Sök på namn eller streckkod';
+    fs.oninput = function(){ foodFilter = fs.value; const fl=$('#food-list'); if(fl) fl.innerHTML = foodListHTML(); };
+  }
   $('#tab-content').onclick = function(ev){
     const b = ev.target.closest('[data-act]'); if(!b) return;
     const a = b.dataset.act;
     if(a==='food-del'){
       const f = foodById(b.dataset.id); if(!f) return;
-      markDeleted('foods', f.id);
-      foods = foods.filter(x=>x.id!==f.id);
+      const next=foods.filter(x=>x.id!==f.id);
+      if(!saveCollection('foods',next,[f.id])) return;
+      foods=next;
       if(editingFoodId===f.id) editingFoodId=null;
-      save(LS.foods, foods); render();
+      render();
       toast(f.name+' borttaget ur skafferiet.', false, function(){
-        delete tombstones.foods[f.id]; save(LS.tombstones, tombstones);
-        if(!foodById(f.id)) foods.push(Object.assign({}, f, { up: Date.now() }));
-        save(LS.foods, foods); render(true); toast('Ångrat — '+f.name+' är tillbaka.');
+        const back=foodById(f.id) ? foods : foods.concat({...f,up:Date.now()});
+        if(!saveCollection('foods',back,[],[f.id])) return;
+        foods=back; render(true); toast('Ångrat — '+f.name+' är tillbaka.');
       });
     } else if(a==='food-edit'){ editingFoodId=b.dataset.id; render(); }
     else if(a==='food-edit-cancel'){ editingFoodId=null; render(); }
@@ -2210,17 +2477,17 @@ function wireSkafferi(){
       if(idx>=0){
         const d = readFood('ef');
         if(!d.name){ toast('Ange ett namn.', true); return; }
-        foods[idx] = Object.assign({}, foods[idx], d, { up: Date.now() });
-        save(LS.foods, foods);
+        const next=foods.slice(); next[idx]={...foods[idx],...d,up:Date.now()};
+        if(!save(LS.foods,next)) return;
+        foods=next;
       }
       editingFoodId=null; render();
     }
     else if(a==='food-reset'){
       if(confirm('Återställ skafferiet till standardlistan? Egna livsmedel tas bort.')){
-        foods.forEach(function(f){ markDeleted('foods', f.id); });
-        const ts = Date.now()+1; // vinner över nyss satta tombstones för standard-id:na
-        foods = DEFAULT_FOODS.map(f=>Object.assign({}, f, { up: ts }));
-        save(LS.foods, foods); render();
+        const ts=Date.now(), next=DEFAULT_FOODS.map(f=>({...f,up:ts}));
+        if(!saveCollection('foods',next,foods.map(f=>f.id),next.map(f=>f.id))) return;
+        foods=next; render();
         toast('Standardskafferiet återställt.');
       }
     }
@@ -2229,9 +2496,7 @@ function wireSkafferi(){
     if(badNumberWarning($('#nf-kcal')) || badNumberWarning($('#nf-protein'))) return;
     const d = readFood('nf');
     if(!d.name){ toast('Ange ett namn.', true); $('#nf-name').focus(); return; }
-    foods.push(Object.assign({ id: uid(), up: Date.now() }, d));
-    save(LS.foods, foods); render();
-    toast('Livsmedel tillagt i skafferiet.');
+    addFood(d);
   };
 }
 
@@ -2264,9 +2529,9 @@ function wireToday(){
       // ingen "Är du säker?" — tas bort direkt, och notisen har "Ångra"
       const d0 = day, arr = meals[d0]||[], i = arr.findIndex(e=>e.id===b.dataset.id); if(i<0) return;
       const gone = arr[i];
-      markDeleted('meals', gone.id);
-      meals[d0] = arr.filter(e=>e.id!==gone.id); save(LS.meals, meals); render();
-      toast('Borttagen: '+gone.desc, false, function(){ restoreMeals(d0, [gone], i); toast('Ångrat — måltiden är tillbaka.'); });
+      if(!saveDay(d0,arr.filter(e=>e.id!==gone.id),[gone.id])) return;
+      render();
+      toast('Borttagen: '+gone.desc, false, function(){ if(restoreMeals(d0, [gone], i)) toast('Ångrat — måltiden är tillbaka.'); });
     }
     else if(a==='fav-meal'){
       const entry = (meals[day]||[]).find(e=>e.id===b.dataset.id);
@@ -2284,8 +2549,8 @@ function wireToday(){
       if(!e){ toast('Måltiden finns inte kvar — listan uppdaterades.', true); render(); return; }
       const prevProtein = totalsFor(day).protein;
       const copy = copyMealEntry(e);
-      meals[day] = (meals[day]||[]).concat(copy);
-      save(LS.meals, meals); maybeCelebrate(prevProtein); render();
+      if(!appendMeals(copy)) return;
+      maybeCelebrate(prevProtein); render();
       addedToast('Kopierad till '+dayLabel(day)+': '+e.desc, [copy.id]);
     }
     else if(a==='copy-day'){
@@ -2293,8 +2558,8 @@ function wireToday(){
       if(!srcArr.length){ toast('Inget loggat '+prettyDate(b.dataset.src)+' att kopiera.', true); return; }
       const prevProtein = totalsFor(day).protein;
       const copies = srcArr.map(copyMealEntry);
-      meals[day] = (meals[day]||[]).concat(copies);
-      save(LS.meals, meals); maybeCelebrate(prevProtein); render();
+      if(!appendMeals(copies)) return;
+      maybeCelebrate(prevProtein); render();
       addedToast('Kopierade '+srcArr.length+' måltid'+(srcArr.length===1?'':'er')+' från '+prettyDate(b.dataset.src)+' till '+dayLabel(day),
         copies.map(function(c){ return c.id; }));
     }
@@ -2353,8 +2618,8 @@ function wireToday(){
         const next = Object.assign({}, cur, patch);
         if((editItems || editParts) && !patch.items) delete next.items;   // alla skafferirader borttagna
         if((editItems || editParts) && !patch.parts) delete next.parts;
-        arr[idx]=next;
-        save(LS.meals, meals);
+        const updated=arr.slice(); updated[idx]=next;
+        if(!saveDay(day,updated)) return;
       }
       editingMealId=null; editItems=null; editParts=null; editType=null; maybeCelebrate(prevProtein); render();
     }
@@ -2367,7 +2632,6 @@ function wireToday(){
       const grp = arr.filter(e=>e.type===mt);
       if(grp.length>1){ // ingen "Är du säker?" — notisen har "Ångra"
         const sum = grp.reduce(function(a2,e){ return {kcal:a2.kcal+e.kcal, protein:a2.protein+e.protein}; }, {kcal:0,protein:0});
-        grp.forEach(function(e){ markDeleted('meals', e.id); }); // originalen ersätts av den nya raden
         const merged = { id: uid(), type: mt, desc: grp.map(e=>e.desc).join(', '), kcal: sum.kcal, protein: sum.protein, up: Date.now() };
         // behåll justerbarheten: radernas skafferirader och delar följer med, en rad utan uppdelning blir en del
         const mi = [], mp = [];
@@ -2380,12 +2644,11 @@ function wireToday(){
         if(mp.length) merged.parts = mp;
         const out=[]; let placed=false, at=0;
         arr.forEach(function(e){ if(e.type===mt){ if(!placed){ at=out.length; out.push(merged); placed=true; } } else { out.push(e); } });
-        meals[d0]=out; save(LS.meals, meals); render();
+        if(!saveDay(d0,out,grp.map(e=>e.id))) return;
+        render();
         toast('Ihopslaget till en rad.', false, function(){
           // ta bort den ihopslagna raden och lägg tillbaka originalen där den stod
-          markDeleted('meals', merged.id);
-          meals[d0] = (meals[d0]||[]).filter(e=>e.id!==merged.id);
-          restoreMeals(d0, grp, at);
+          if(!restoreMeals(d0,grp,at,[merged.id])) return;
           toast('Ångrat — raderna är isär igen.');
         });
       }
@@ -2461,9 +2724,10 @@ function wireToday(){
   if($('#ai-model')) $('#ai-model').onchange = function(){ aiModel = this.value; save(LS.aimodel, aiModel); };
   if($('#ai-save')) $('#ai-save').onclick = function(){
     const v = ($('#ai-key').value||'').trim(); if(!v) return;
-    apiKey = v; save(LS.apikey, apiKey); aiEditing=false; render();
+    if(!save(LS.apikey,v)) return;
+    apiKey = v; aiEditing=false; render();
   };
-  if($('#ai-remove')) $('#ai-remove').onclick = function(){ apiKey=''; save(LS.apikey, ''); aiEditing=false; render(); };
+  if($('#ai-remove')) $('#ai-remove').onclick = function(){ if(save(LS.apikey,'')){ apiKey=''; aiEditing=false; render(); } };
 }
 
 /* något står i fältet men är inget rent tal — säg till istället för att tyst spara 0, eller 6 när man
@@ -2508,6 +2772,13 @@ function addPart(){
   saveDraft();
 }
 
+function saveDay(d,entries,removed,restored){
+  const next={...meals,[d]:entries};
+  if(!saveCollection('meals',next,removed,restored)) return false;
+  meals=next;
+  return true;
+}
+function appendMeals(entries){ return saveDay(day,(meals[day]||[]).concat(entries)); }
 function addMeal(){
   const prevProtein = totalsFor(day).protein;
   // knappen gör det som syns på skärmen — skafferiraderna används bara i skafferiläget
@@ -2520,8 +2791,7 @@ function addMeal(){
     const auto = autoDescFromItems(items);
     const typed = ($('#m-desc') && $('#m-desc').value || '').trim();
     const added = { id: uid(), type: mealType, desc: typed||auto, kcal: sum.kcal, protein: sum.protein, items: items, up: Date.now() };
-    meals[day] = (meals[day]||[]).concat(added);
-    save(LS.meals, meals);
+    if(!appendMeals(added)) return;
     builderRows = [];
     clearDraft();
     maybeCelebrate(prevProtein);
@@ -2537,8 +2807,7 @@ function addMeal(){
     const sum = sumParts(parts);
     const added = attachParts({ id: uid(), type: mealType, up: Date.now(), kcal: sum.kcal, protein: sum.protein }, parts);
     added.desc = autoDesc(added.items, added.parts);
-    meals[day] = (meals[day]||[]).concat(added);
-    save(LS.meals, meals);
+    if(!appendMeals(added)) return;
     manualParts = [];
     clearDraft();
     maybeCelebrate(prevProtein);
@@ -2560,8 +2829,7 @@ function addMeal(){
   // AI:n delade upp maten — delarna sparas med, skalade till det som står i fälten om man justerat
   const parts = aiParts(desc, entry.kcal, entry.protein);
   if(parts) attachParts(entry, parts);
-  meals[day] = (meals[day]||[]).concat(entry);
-  save(LS.meals, meals);
+  if(!appendMeals(entry)) return;
   clearDraft();
   maybeCelebrate(prevProtein);
   render();
@@ -2576,39 +2844,42 @@ function addFromHistory(r){
   // djupkopiera ev. ingredienser/delar så måltiden blir mängd-justerbar och oberoende av andra tillägg
   if(Array.isArray(r.items)) entry.items = r.items.map(function(it){ return Object.assign({}, it); });
   if(Array.isArray(r.parts)) entry.parts = r.parts.map(function(p){ return Object.assign({}, p); });
-  meals[day] = (meals[day]||[]).concat(entry); save(LS.meals, meals); maybeCelebrate(prevProtein); render();
+  if(!appendMeals(entry)) return;
+  maybeCelebrate(prevProtein); render();
   // kvittera vad som lades till och var — "Ångra" fångar ett dubbeltryck
   addedToast(r.desc+' → '+mealTypeLabel(mealType)+' '+dayLabel(day), [entry.id]);
 }
 
 function wireBody(){
+  $('#b-date').onchange=function(){ this.dataset.chosen='1'; };
   $('#tab-content').onclick = function(ev){
     const b = ev.target.closest('[data-act]'); if(!b) return;
     if(b.dataset.act==='del-measure'){
       const rec = body.find(x=>x.id===b.dataset.id); if(!rec) return;
-      markDeleted('body', rec.date);
-      body = body.filter(x=>x.id!==rec.id); save(LS.body, body); render();
+      const next=body.filter(x=>x.id!==rec.id);
+      if(!saveCollection('body',next,[rec.date])) return;
+      body=next; render();
       toast('Mätningen '+dayLabel(rec.date)+' borttagen.', false, function(){
-        delete tombstones.body[rec.date]; save(LS.tombstones, tombstones);
-        if(!body.some(x=>x.date===rec.date)) body.push(Object.assign({}, rec, { up: Date.now() }));
-        save(LS.body, body); render(true); toast('Ångrat — mätningen är tillbaka.');
+        const back=body.some(x=>x.date===rec.date) ? body : body.concat({...rec,up:Date.now()});
+        if(!saveCollection('body',back,[],[rec.date])) return;
+        body=back; render(true); toast('Ångrat — mätningen är tillbaka.');
       });
     }
   };
   $('#b-add').onclick = function(){
-    const d = $('#b-date').value || todayStr();
+    const dateEl=$('#b-date');
+    const d = !dateEl.dataset.chosen && dateEl.value===dateEl.defaultValue ? todayStr() : dateEl.value || todayStr();
+    if(d>todayStr()){ toast('Välj dagens datum eller ett tidigare datum.',true); return; }
     const wEl = $('#b-weight'), waEl = $('#b-waist');
     if(badNumberWarning(wEl) || badNumberWarning(waEl)) return;
     const wv = (wEl.value||'').trim(), wav = (waEl.value||'').trim();
     const w = wv===''?null:parseNum(wv), wa = wav===''?null:parseNum(wav);
     if(w==null && wa==null){ toast('Fyll i vikt eller mage först.', true); wEl.focus(); return; }
-    const idx = body.findIndex(x=>x.date===d);
-    if(idx>=0){
-      body[idx] = Object.assign({}, body[idx], { weight: w!=null?w:body[idx].weight, waist: wa!=null?wa:body[idx].waist, up: Date.now() });
-    } else {
-      body.push({ id: uid(), date:d, weight:w, waist:wa, up: Date.now() });
-    }
-    save(LS.body, body);
+    const next=body.slice(), idx=next.findIndex(x=>x.date===d);
+    const old=next[idx] || {id:uid(),date:d,weight:null,waist:null};
+    next[idx<0 ? next.length : idx]={...old,weight:w??old.weight,waist:wa??old.waist,up:Date.now()};
+    if(!save(LS.body,next)) return;
+    body=next;
     render();
     toast('Mätning sparad · '+dayLabel(d));
   };
@@ -2631,7 +2902,9 @@ function wireMal(){
       const bad = badNumber(el);
       el.style.borderColor = bad ? 'var(--error)' : ''; el.setAttribute('aria-invalid', bad ? 'true' : 'false');
       if(bad) return;
-      settings[field] = el.value; save(LS.settings, settings);
+      const next={...settings,[field]:el.value};
+      if(save(LS.settings,next)) settings=next;
+      else el.setAttribute('aria-invalid','true');
     };
   }
   bind('#g-kcal','kcalGoal'); bind('#g-protein','proteinGoal');
@@ -2704,66 +2977,90 @@ function exportData(){
   done('Säkerhetskopia sparad till din nedladdningsmapp.');
 }
 
-/* slår ihop en importerad BACKUP-FIL med lokalt — additivt, och importen häver
-   tidigare raderingar (att läsa in en backup är ett medvetet "återställ") */
-function mergeData(data){
-  // måltider: slå ihop per dag, behåll allt (dubbletter filtreras på id)
-  if(data.meals && typeof data.meals==='object'){
-    Object.keys(data.meals).forEach(function(d){
-      const incoming = data.meals[d]||[], existing = meals[d]||[];
-      const ids = {}; existing.forEach(function(e){ ids[e.id]=1; });
-      incoming.forEach(function(e){ if(e && e.id){ delete tombstones.meals[e.id]; e.up = Date.now(); } });
-      meals[d] = existing.concat(incoming.filter(function(e){ return !ids[e.id]; }));
-    });
-    save(LS.meals, meals);
+/* Kontrollera hela filen och bygg resultatet utanför appens aktiva data. */
+function validateBackup(data){
+  const obj=v=>v && typeof v==='object' && !Array.isArray(v);
+  const number=v=>Number.isFinite(v) && v>=0;
+  const text=v=>typeof v==='string' && v.trim().length>0;
+  const id=v=>text(v) && /^[a-zA-Z0-9._:-]+$/.test(v) && !(v in Object.prototype);
+  const date=v=>typeof v==='string' && /^\d{4}-\d\d-\d\d$/.test(v) && shiftDay(v,0)===v;
+  const macros=v=>obj(v) && number(v.kcal) && number(v.protein);
+  const food=f=>macros(f) && text(f.name) && ['g','ml','st'].includes(f.unit);
+  const meal=m=>macros(m) && text(m.desc) &&
+    (m.items==null || (Array.isArray(m.items) && m.items.every(i=>food(i) && number(i.amount)))) &&
+    (m.parts==null || (Array.isArray(m.parts) && m.parts.every(p=>macros(p) && text(p.desc))));
+  function check(ok,part){ if(!ok) throw new Error('Ogiltig säkerhetskopia ('+part+').'); }
+  check(obj(data) && (data.app===undefined || data.app==='matlogg') &&
+    (data.version===undefined || [1,2,3].includes(data.version)) &&
+    ['meals','body','foods','favorites','settings'].some(k=>k in data),'filformat');
+  if('meals' in data){
+    check(obj(data.meals),'måltider');
+    for(const [d,rows] of Object.entries(data.meals)){
+      check(date(d) && Array.isArray(rows) && rows.every(m=>meal(m) && id(m.id) &&
+        (m.type==null || MEAL_TYPES.some(t=>t.id===m.type))),'måltid eller datum');
+    }
   }
-  // kroppsmätningar: slå ihop per datum (datum är den unika nyckeln)
-  if(Array.isArray(data.body)){
-    data.body.forEach(function(inc){
-      if(!inc || !inc.date) return;
-      delete tombstones.body[inc.date];
-      const idx = body.findIndex(function(x){ return x.date===inc.date; });
-      if(idx>=0){
-        body[idx] = Object.assign({}, body[idx], {
-          weight: typeof inc.weight==='number' ? inc.weight : body[idx].weight,
-          waist:  typeof inc.waist==='number'  ? inc.waist  : body[idx].waist,
-          up: Date.now()
-        });
-      } else {
-        body.push({ id: inc.id || uid(), date: inc.date, up: Date.now(),
-          weight: typeof inc.weight==='number' ? inc.weight : null,
-          waist:  typeof inc.waist==='number'  ? inc.waist  : null });
-      }
-    });
-    save(LS.body, body);
+  if('body' in data) check(Array.isArray(data.body) && data.body.every(r=>obj(r) && date(r.date) &&
+    (r.id==null || id(r.id)) && (r.weight==null || number(r.weight)) && (r.waist==null || number(r.waist))),'kroppsmätningar');
+  if('foods' in data) check(Array.isArray(data.foods) && data.foods.every(f=>food(f) && id(f.id) &&
+    (f.barcode==null || (typeof f.barcode==='string' && validBarcode(f.barcode)))),'skafferi');
+  if('favorites' in data) check(Array.isArray(data.favorites) && data.favorites.every(f=>meal(f) && (f.id==null || id(f.id))),'favoriter');
+  if('settings' in data){
+    check(obj(data.settings),'inställningar');
+    for(const k of ['kcalGoal','proteinGoal','targetWeight','targetWaist']){
+      const v=data.settings[k];
+      check(v==null || v==='' || number(v) || (typeof v==='string' && NUM_RE.test(v.replace(/\s+/g,'')) && Number.isFinite(parseNum(v))),'mål');
+    }
+    for(const k of ['theme','addMethod']) check(!(k in data.settings) || typeof data.settings[k]==='string','inställningar');
+    for(const k of ['collapseQuick','collapseCopy','celebrateProtein','celebrateSound']){
+      check(!(k in data.settings) || typeof data.settings[k]==='boolean','inställningar');
+    }
   }
-  // skafferi: slå ihop per id (uppdaterar matchande, lägger till nya)
-  if(Array.isArray(data.foods)){
-    data.foods.forEach(function(inc){
-      if(!inc || !inc.id) return;
-      delete tombstones.foods[inc.id];
-      const idx = foods.findIndex(function(f){ return f.id===inc.id; });
-      if(idx>=0) foods[idx] = Object.assign({}, foods[idx], inc, { up: Date.now() });
-      else foods.push(Object.assign({}, inc, { up: Date.now() }));
-    });
-    save(LS.foods, foods);
+  if('aimodel' in data) check(typeof data.aimodel==='string','AI-modell');
+}
+function mergeData(data,preview=false){
+  validateBackup(data);
+  const next=JSON.parse(JSON.stringify(collectState())), ts=Date.now();
+  const ids=new Set(Object.values(next.meals).flat().map(m=>m.id));
+  let added=0, skipped=0;
+  for(const [d,rows] of Object.entries(data.meals||{})){
+    for(const m of rows){
+      if(ids.has(m.id)){ skipped++; continue; }
+      ids.add(m.id); added++;
+      delete next.tombstones.meals[m.id];
+      (next.meals[d] ||= []).push({...m,type:m.type||'mellanmal',up:ts});
+    }
   }
-  // favoriter: slå ihop per beskrivning (undvik dubbletter)
-  if(Array.isArray(data.favorites)){
-    data.favorites.forEach(function(inc){
-      if(!inc || !inc.desc) return;
-      delete tombstones.favorites[favKey(inc.desc)];
-      if(isFavorite(inc.desc)) return;
-      const nf = { id: inc.id || uid(), desc: inc.desc, kcal: inc.kcal||0, protein: inc.protein||0, up: Date.now() };
-      if(Array.isArray(inc.items)) nf.items = inc.items.map(function(it){ return Object.assign({}, it); });
-      if(Array.isArray(inc.parts)) nf.parts = inc.parts.map(function(p){ return Object.assign({}, p); });
-      favorites.push(nf);
-    });
-    save(LS.favorites, favorites);
+  for(const r of data.body||[]){
+    delete next.tombstones.body[r.date];
+    const i=next.body.findIndex(b=>b.date===r.date), old=next.body[i];
+    next.body[i<0 ? next.body.length : i]={id:old?.id||r.id||uid(),date:r.date,up:ts,
+      weight:r.weight??old?.weight??null,waist:r.waist??old?.waist??null};
   }
-  if(data.settings && typeof data.settings==='object'){ settings = Object.assign({}, settings, data.settings); save(LS.settings, settings); applyTheme(); }
-  if(data.aimodel){ aiModel = data.aimodel; save(LS.aimodel, aiModel); migrateLegacyModel(); } // gammal backup kan ha ett utgånget modellnamn
-  save(LS.tombstones, tombstones);
+  for(const f of data.foods||[]){
+    const i=next.foods.findIndex(x=>x.id===f.id || sameBarcode(x.barcode,f.barcode));
+    const key=next.foods[i]?.id || f.id;
+    delete next.tombstones.foods[key];
+    next.foods[i<0 ? next.foods.length : i]={...next.foods[i],...f,id:key,up:ts};
+  }
+  for(const f of data.favorites||[]){
+    const k=favKey(f.desc);
+    delete next.tombstones.favorites[k];
+    if(!next.favorites.some(x=>favKey(x.desc)===k)) next.favorites.push({...f,id:f.id||uid(),up:ts});
+  }
+  for(const k of [...Object.keys(DEFAULT_SETTINGS),...DEVICE_PREFS]){
+    if(data.settings?.[k]!=null) next.settings[k]=data.settings[k];
+  }
+  if(accountSettingsKey(next.settings)!==accountSettingsKey(settings)) next.settings.up=ts;
+  const model=data.aimodel || aiModel;
+  const nextModel=MODELS.some(m=>m.id===model) ? model : (Object.hasOwn(LEGACY_MODELS,model) ? LEGACY_MODELS[model] : DEFAULT_MODEL);
+  if(preview && !confirm('Lägg till '+added+' måltider? '+skipped+' dubbletter hoppas över.\n'+
+    (data.body||[]).length+' mätningar och '+(data.foods||[]).length+' livsmedel läses in. Befintliga värden och mål kan ersättas.')) return false;
+  const entries=['meals','body','foods','favorites','settings','tombstones'].map(k=>[LS[k],next[k]]);
+  if(!saveBatch([...entries,[LS.aimodel,nextModel]])) throw new Error('Importen kunde inte sparas.');
+  ({meals,body,foods,favorites,settings,tombstones}=next);
+  aiModel=nextModel; applyTheme(); updateBackupReminder();
+  return true;
 }
 
 function importData(file){
@@ -2771,13 +3068,14 @@ function importData(file){
   reader.onload = function(){
     try{
       const data = JSON.parse(reader.result);
-      mergeData(data);
+      if(!mergeData(data,true)){ backupStatus('Importen avbröts.'); return; }
       render();
       backupStatus('Säkerhetskopian är inläst och sammanslagen med dina data.', 'var(--green)');
     }catch(e){
       backupStatus('Kunde inte läsa filen: '+e.message, 'var(--error)');
     }
   };
+  reader.onerror=function(){ backupStatus('Filen gick inte att läsa.','var(--error)'); };
   reader.readAsText(file);
 }
 
@@ -2789,7 +3087,7 @@ function updateBackupReminder(){
   const last = load(LS.lastExport, null);
   const WEEK = 7*24*60*60*1000;
   const synced = !!(syncUser && lastSyncMs && (Date.now()-lastSyncMs) < WEEK); // molnet är redan en kopia
-  const due = hasData && !synced && (!last || (Date.now()-last) > WEEK);
+  const due = hasData && (!last || (Date.now()-last) > (synced ? 30*86400000 : WEEK));
   if(due){
     if(!note){
       note = document.createElement('div'); note.id='backup-reminder'; note.className='backup-reminder';
@@ -2797,7 +3095,7 @@ function updateBackupReminder(){
       bar.insertBefore(note, bar.firstChild);
     }
     note.textContent = last
-      ? 'Det var över en vecka sedan din senaste säkerhetskopia — exportera en ny nedan.'
+      ? 'Det var över '+(synced?'30 dagar':'en vecka')+' sedan din senaste säkerhetskopia — exportera en ny nedan.'
       : 'Du har data som inte säkerhetskopierats än — exportera en kopia nedan.';
   } else if(note){
     note.remove();
@@ -2806,6 +3104,8 @@ function updateBackupReminder(){
 
 /* ---------- start ---------- */
 function goTab(t){
+  estimateRevision++;
+  if(scanner.open) closeScanner();
   tab=t; editingMealId=null; editItems=null; editParts=null; editType=null; editingFoodId=null; foodFilter=''; quickFilter=''; copySource=null; render();
   try{ window.scrollTo(0,0); }catch(e){} // ny flik börjar högst upp — inte mitt i förra flikens scrolläge
   const tc = $('#tab-content');
